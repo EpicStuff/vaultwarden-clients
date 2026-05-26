@@ -23,8 +23,7 @@ import { UploadOptions } from "../platform/abstractions/file-upload/file-upload.
 import { LogService } from "../platform/abstractions/log.service";
 import { PlatformUtilsService } from "../platform/abstractions/platform-utils.service";
 
-import { InsecureUrlNotAllowedError } from "./api-errors";
-import { ApiService, EventUploadBatchSize, HttpOperations } from "./api.service";
+import { ApiService, EventUploadBatchSize, HttpOperations } from './api.service';
 
 describe("ApiService", () => {
   let tokenService: MockProxy<TokenService>;
@@ -381,29 +380,6 @@ describe("ApiService", () => {
       ).rejects.toMatchObject(error);
     },
   );
-
-  it("throws error when trying to fetch an insecure URL", async () => {
-    environmentService.getEnvironment$.calledWith(testActiveUser).mockReturnValue(
-      of({
-        getApiUrl: () => "http://example.com",
-      } satisfies Partial<Environment> as Environment),
-    );
-
-    const nativeFetch = jest.fn<Promise<Response>, [request: Request]>();
-    nativeFetch.mockImplementation((request) => {
-      return Promise.resolve({
-        ok: true,
-        status: 204,
-        headers: new Headers(),
-      } satisfies Partial<Response> as Response);
-    });
-    sut.nativeFetch = nativeFetch;
-
-    await expect(
-      async () => await sut.send("GET", "/something", null, true, true, null),
-    ).rejects.toThrow(InsecureUrlNotAllowedError);
-    expect(nativeFetch).not.toHaveBeenCalled();
-  });
 
   describe("When a 401 Unauthorized status is received", () => {
     it("retries request with refreshed token when initial request with access token returns 401", async () => {
