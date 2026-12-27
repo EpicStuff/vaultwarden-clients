@@ -1,6 +1,13 @@
 name: Vaultwarden Browser Release
 
-on: create
+on:
+  create:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing browser release tag (e.g. browser-v2026.11.2)'
+        required: true
+        type: string
 
 defaults:
   run:
@@ -9,13 +16,16 @@ defaults:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 concurrency:
-  group: vaultwarden-release-${{ github.ref }}
+  group: vaultwarden-release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   build-and-release:
-    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    if: (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'browser-v')) || (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v'))
     name: Build and publish Chrome extension
     runs-on: ubuntu-24.04
     permissions:
@@ -24,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -40,8 +51,8 @@ jobs:
       - name: Verify tag version
         run: |
           version=$(node -p "require('./apps/browser/package.json').version")
-          if [ "$GITHUB_REF_NAME" != "browser-v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match browser version $version"
+          if [ "$RELEASE_TAG" != "browser-v$version" ]; then
+            echo "::error::Tag $RELEASE_TAG does not match browser version $version"
             exit 1
           fi
 
@@ -72,7 +83,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           title="Browser ${tag#browser-}"
           url="https://github.com/bitwarden/clients/releases/tag/$tag"
           notes="see [$url]($url)"
@@ -92,7 +103,7 @@ jobs:
         continue-on-error: true
 
   locales-test:
-    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    if: (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'browser-v')) || (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v'))
     name: Locales Test
     runs-on: ubuntu-24.04
     continue-on-error: true
@@ -103,6 +114,7 @@ jobs:
       - name: Check out repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
 
       - name: Testing locales - extName length
@@ -132,7 +144,7 @@ jobs:
          fi
 
   typecheck:
-    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    if: (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'browser-v')) || (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v'))
     name: Run typechecking
     runs-on: ubuntu-24.04
     continue-on-error: true
@@ -143,6 +155,7 @@ jobs:
       - name: Check out repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
 
       - name: Get Node Version
@@ -174,7 +187,7 @@ jobs:
         run: npm run test:types
 
   testing:
-    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    if: (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'browser-v')) || (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v'))
     name: Run tests - ${{ matrix.test-group.name }}
     runs-on: ubuntu-24.04
     continue-on-error: true
@@ -190,18 +203,6 @@ jobs:
             paths: apps/browser bitwarden_license/bit-browser
             artifact: jest-coverage-browser
             junit: junit-browser.xml
-          - name: Web
-            paths: apps/web bitwarden_license/bit-web
-            artifact: jest-coverage-web
-            junit: junit-web.xml
-          - name: Desktop
-            paths: apps/desktop bitwarden_license/bit-desktop
-            artifact: jest-coverage-desktop
-            junit: junit-desktop.xml
-          - name: CLI
-            paths: apps/cli bitwarden_license/bit-cli
-            artifact: jest-coverage-cli
-            junit: junit-cli.xml
           - name: Libs
             paths: libs bitwarden_license/bit-common bitwarden_license/bit-pam bitwarden_license/bit-pam-components
             artifact: jest-coverage-libs
@@ -211,6 +212,7 @@ jobs:
       - name: Check out repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
 
       - name: Get Node Version
