@@ -1,0 +1,260 @@
+name: Vaultwarden Browser Release
+
+on: create
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vaultwarden-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    name: Build and publish Chrome extension
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+
+      - name: Print environment
+        run: |
+          node --version
+          npm --version
+
+      - name: Verify tag version
+        run: |
+          version=$(node -p "require('./apps/browser/package.json').version")
+          if [ "$GITHUB_REF_NAME" != "browser-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match browser version $version"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Remove commercial packages
+        run: rm -rf node_modules/@bitwarden/commercial-sdk-internal
+
+      - name: Build extension
+        working-directory: apps/browser
+        run: npm run dist:chrome
+
+      - name: Package CRX
+        env:
+          CRX_PRIVATE_KEY: ${{ secrets.CRX_PRIVATE_KEY }}
+        run: |
+          umask 077
+          test -n "$CRX_PRIVATE_KEY"
+          key=$(mktemp "$RUNNER_TEMP/vaultwarden.XXXXXX.pem")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$CRX_PRIVATE_KEY" > "$key"
+          xvfb-run -a google-chrome --no-sandbox --no-message-box --pack-extension="$PWD/apps/browser/build" --pack-extension-key="$key"
+          mv apps/browser/build.crx vaultwarden.crx
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          title="Browser ${tag#browser-}"
+          url="https://github.com/bitwarden/clients/releases/tag/$tag"
+          notes="see [$url]($url)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" vaultwarden.crx --clobber
+            gh release edit "$tag" --title "$title" --notes "$notes" --draft=false --prerelease=false --latest
+          else
+            gh release create "$tag" vaultwarden.crx --verify-tag --title "$title" --notes "$notes" --latest
+          fi
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: oss-dist-chrome-MV3
+          path: apps/browser/dist/oss-dist-chrome.zip
+          if-no-files-found: error
+        continue-on-error: true
+
+  locales-test:
+    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    name: Locales Test
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: apps/browser
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Testing locales - extName length
+        run: |
+         found_error=false
+
+         echo "Locales Test"
+         echo "============"
+         echo "extName string must be 40 characters or less"
+         echo
+
+         for locale_path in src/_locales/*/messages.json; do
+          locale=$(basename "$(dirname "$locale_path")")
+          string_length=$(jq '.extName.message | length' "$locale_path")
+          if [ "$string_length" -gt 40 ]; then
+            echo "$locale: $string_length"
+            found_error=true
+          fi
+         done
+
+         if $found_error; then
+           echo
+           echo "Please fix 'extName' for the locales listed above."
+           exit 1
+         else
+           echo "Test passed!"
+         fi
+
+  typecheck:
+    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    name: Run typechecking
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get Node Version
+        id: retrieve-node-version
+        run: |
+          NODE_NVMRC=$(cat .nvmrc)
+          NODE_VERSION=${NODE_NVMRC/v/''}
+          echo "node_version=$NODE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+          node-version: ${{ steps.retrieve-node-version.outputs.node_version }}
+
+      - name: Print environment
+        run: |
+          node --version
+          npm --version
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      # We use isolatedModules: true which disables typechecking in tests
+      # Tests in apps/ are typechecked when their app is built, so we just do it here for libs/
+      # See https://bitwarden.atlassian.net/browse/EC-497
+      - name: Run typechecking
+        run: npm run test:types
+
+  testing:
+    if: github.event.ref_type == 'tag' && startsWith(github.ref_name, 'browser-v')
+    name: Run tests - ${{ matrix.test-group.name }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      checks: write
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        test-group:
+          - name: Browser
+            paths: apps/browser bitwarden_license/bit-browser
+            artifact: jest-coverage-browser
+            junit: junit-browser.xml
+          - name: Web
+            paths: apps/web bitwarden_license/bit-web
+            artifact: jest-coverage-web
+            junit: junit-web.xml
+          - name: Desktop
+            paths: apps/desktop bitwarden_license/bit-desktop
+            artifact: jest-coverage-desktop
+            junit: junit-desktop.xml
+          - name: CLI
+            paths: apps/cli bitwarden_license/bit-cli
+            artifact: jest-coverage-cli
+            junit: junit-cli.xml
+          - name: Libs
+            paths: libs bitwarden_license/bit-common bitwarden_license/bit-pam bitwarden_license/bit-pam-components
+            artifact: jest-coverage-libs
+            junit: junit-libs.xml
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get Node Version
+        id: retrieve-node-version
+        run: |
+          NODE_NVMRC=$(cat .nvmrc)
+          NODE_VERSION=${NODE_NVMRC/v/''}
+          echo "node_version=$NODE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+          node-version: ${{ steps.retrieve-node-version.outputs.node_version }}
+
+      - name: Print environment
+        run: |
+          node --version
+          npm --version
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run tests - ${{ matrix.test-group.name }}
+        # maxWorkers is a workaround for a memory leak that crashes tests in CI:
+        # https://github.com/facebook/jest/issues/9430#issuecomment-1149882002
+        # Reduced to 2 workers and split tests across parallel jobs to prevent OOM kills
+        run: npm test -- ${{ matrix.test-group.paths }} --coverage --maxWorkers=2 --workerIdleMemoryLimit=1500MiB
+        env:
+          JEST_JUNIT_OUTPUT_NAME: ${{ matrix.test-group.junit }}
+
+      - name: Report test results
+        uses: dorny/test-reporter@a43b3a5f7366b97d083190328d2c652e1a8b6aa2 # v3.0.0
+        if: ${{ !cancelled() }}
+        with:
+          name: Test Results - ${{ matrix.test-group.name }}
+          path: ${{ matrix.test-group.junit }}
+          reporter: jest-junit
+          fail-on-error: true
+
+      - name: Upload test coverage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.test-group.artifact }}
+          path: ./coverage/lcov.info
